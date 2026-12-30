@@ -2,9 +2,9 @@
 import json
 from pathlib import Path
 
-import listenbrainz
-from player import Player, PlayerError, SongNotFound, run
-from song import SPOTIFY_ID, Song
+from music import listenbrainz
+from music.player import Player, PlayerError, SongNotFound, run
+from music.song import SPOTIFY_ID, Song
 
 SCRIPT = Path(__file__).with_name("spotify.js")
 TRACK_PREFIX = "spotify:track:"

@@ -2,11 +2,11 @@
 import json
 from pathlib import Path
 
-from player import Player, PlayerError, SongNotFound, run
-from song import Song, plain_title
+from music.player import Player, PlayerError, SongNotFound, run
+from music.song import Song, plain_title
 
 MEDIA_CONTROL = "/opt/homebrew/bin/media-control"
-PLUGINS_FOLDER = Path(__file__).resolve().parent.parent
+PLUGINS_FOLDER = Path(__file__).resolve().parent.parent.parent
 
 
 class YouTubeMusic(Player):

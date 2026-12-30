@@ -6,8 +6,8 @@ from dataclasses import asdict
 
 import session
 from connections import open_guest
-from player import PlayerError, SongNotFound
-from players import PLAYERS
+from music.player import PlayerError, SongNotFound
+from music.players import PLAYERS
 
 SECONDS_BETWEEN_CHECKS = 0.5
 ALLOWED_DRIFT_SECONDS = 1

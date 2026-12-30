@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 from connections.connection import ConnectionFailed, GuestConnection, HostConnection
 from connections.encryption import seal, unseal
 from connections.invites import KEY_BYTES, TOPIC_BYTES, ServerInvite
-from song import Song
+from music.song import Song
 
 CURL = ["/usr/bin/curl", "-q", "-sS", "--proto", "=https"]
 REQUEST_TIMEOUT_SECONDS = 10

@@ -2,8 +2,8 @@
 import json
 import re
 
-from player import PlayerError, run
-from song import SPOTIFY_ID
+from music.player import PlayerError, run
+from music.song import SPOTIFY_ID
 
 SEARCH_URL = "https://labs.api.listenbrainz.org/spotify-id-from-metadata/json"
 FEATURED_ARTIST = re.compile(r"[(\[](?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+)", re.IGNORECASE)

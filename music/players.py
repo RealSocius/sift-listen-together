@@ -2,9 +2,9 @@
 import json
 from pathlib import Path
 
-from player import PlayerError, run
-from spotify import Spotify
-from youtube_music import YouTubeMusic
+from music.player import PlayerError, run
+from music.spotify import Spotify
+from music.youtube_music import YouTubeMusic
 
 PLAYERS = {player.service: player for player in (YouTubeMusic, Spotify)}
 

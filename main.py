@@ -3,11 +3,11 @@ import json
 import sys
 import time
 
-import players
 import session
 import settings
 from connections.invites import InvalidInvite, decode_invite
-from player import PlayerError
+from music import players
+from music.player import PlayerError
 
 START_TIMEOUT_SECONDS = 15
 

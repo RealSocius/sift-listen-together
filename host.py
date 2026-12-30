@@ -7,8 +7,8 @@ import session
 import settings
 from connections import open_host
 from connections.connection import ConnectionFailed
-from player import PlayerError
-from players import PLAYERS
+from music.player import PlayerError
+from music.players import PLAYERS
 
 SECONDS_BETWEEN_UPDATES = 0.5
 IDLE_LIMIT_SECONDS = 30 * 60

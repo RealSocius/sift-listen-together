@@ -14,7 +14,7 @@ from pathlib import Path
 
 from connections.connection import ConnectionFailed, GuestConnection, HostConnection
 from connections.invites import TOKEN_BYTES, DirectInvite
-from song import Song
+from music.song import Song
 
 PORT = 47800
 MAXIMUM_GUESTS = 10
