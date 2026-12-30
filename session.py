@@ -1,13 +1,10 @@
 """What the pages in Sift and the helper in the background tell each other, as files in SIFT_DATA."""
-import base64
-import ipaddress
 import json
 import os
 import subprocess
 import sys
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 
 FOLDER = Path(os.environ["SIFT_DATA"]) / "session"
@@ -17,45 +14,6 @@ INVITE_FILE = FOLDER / "invite"
 ERROR_LOG = FOLDER / "error.log"
 # Playing a song can keep the helper busy for a while.
 HELPER_TIMEOUT_SECONDS = 60
-# Raise it when guests of older versions can't follow anymore.
-PROTOCOL_VERSION = 2
-# The first version had no number in its invites.
-FIRST_INVITE_BYTES = 54
-NOT_AN_INVITE = "That isn’t an invite. Copy it again"
-
-
-class InvalidInvite(Exception):
-    """With a text for the user."""
-
-
-@dataclass(frozen=True)
-class Invite:
-    address: str
-    port: int
-    # Of the host's certificate, so that nobody else can pose as the host.
-    fingerprint: bytes
-    token: bytes
-
-    def encode(self):
-        content = bytes([PROTOCOL_VERSION]) + ipaddress.IPv4Address(self.address).packed + self.port.to_bytes(2, "big") + self.fingerprint + self.token
-        return base64.urlsafe_b64encode(content).decode()
-
-    @classmethod
-    def decode(cls, code):
-        try:
-            content = base64.b64decode(code.strip(), altchars=b"-_", validate=True)
-        except ValueError as error:
-            raise InvalidInvite(NOT_AN_INVITE) from error
-        if len(content) < FIRST_INVITE_BYTES:
-            raise InvalidInvite(NOT_AN_INVITE)
-        if len(content) == FIRST_INVITE_BYTES or content[0] < PROTOCOL_VERSION:
-            raise InvalidInvite("The host has an older version of Listen Together and needs to update it")
-        if content[0] > PROTOCOL_VERSION:
-            raise InvalidInvite("The host has a newer version of Listen Together. Update yours")
-        address = ipaddress.IPv4Address(content[1:5])
-        if len(content) != FIRST_INVITE_BYTES + 1 or not address.is_private:
-            raise InvalidInvite(NOT_AN_INVITE)
-        return cls(str(address), int.from_bytes(content[5:7], "big"), content[7:39], content[39:])
 
 
 def start_helper(script, service, invite_code=""):

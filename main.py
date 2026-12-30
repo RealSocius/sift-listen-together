@@ -5,9 +5,11 @@ import time
 
 import players
 import session
+import settings
+from connections.invites import InvalidInvite, decode_invite
 from player import PlayerError
 
-START_TIMEOUT_SECONDS = 10
+START_TIMEOUT_SECONDS = 15
 
 
 def show():
@@ -48,10 +50,31 @@ def ask_invite(service):
 def join(service):
     code = json.load(sys.stdin)["values"].get("invite", "").strip()
     try:
-        session.Invite.decode(code)
-    except session.InvalidInvite as error:
+        decode_invite(code)
+    except InvalidInvite as error:
         return failure(str(error))
     session.start_helper("guest.py", service, code)
+    return {}
+
+
+def ask_server():
+    return {"view": {
+        "type": "form",
+        "title": "Server",
+        "fields": [{
+            "id": "server", "type": "text", "title": "Address", "placeholder": "https://ntfy.example.com",
+            "value": settings.read_server(),
+            "help": "Of an ntfy server for the sessions you host. Empty means directly in the same Wi-Fi.",
+        }],
+        "submit": {"title": "Save", "run": ["save-server"]},
+    }}
+
+
+def save_server():
+    try:
+        settings.save_server(json.load(sys.stdin)["values"].get("server", ""))
+    except settings.InvalidAddress:
+        return failure("Enter an address like https://ntfy.example.com")
     return {}
 
 
@@ -77,6 +100,9 @@ def idle_items(ended):
         row(f"join {service}", "person.badge.plus", "Join a Session", f"Listen in {service}",
             [{"title": "Join", "run": ["ask-invite", service]}])
         for service in services
+    ] + [
+        row("server", "network", "Server", settings.read_server() or "None, only the same Wi-Fi",
+            [{"title": "Change Server", "run": ["ask-server"]}]),
     ]
     return items + ([row("ended", "info.circle", ended)] if ended else [])
 
@@ -88,12 +114,19 @@ def host_items(status):
     guests = status["guests"]
     copy_invite = {"title": "Copy Invite", "copy": {"text": invite}}
     end = {"title": "End Session", "run": ["stop"]}
-    listeners = "Nobody has joined yet" if not guests else "1 guest" if guests == 1 else f"{guests} guests"
     return [
-        song_row(status, listeners, [copy_invite, end]),
-        row("invite", "doc.on.doc", "Copy Invite", "For people on the same Wi-Fi", [copy_invite, end]),
+        song_row(status, listeners(guests), [copy_invite, end]),
+        row("invite", "doc.on.doc", "Copy Invite", "Works anywhere" if guests is None else "For people on the same Wi-Fi", [copy_invite, end]),
         row("stop", "stop.fill", "End Session", "", [end, copy_invite]),
     ]
+
+
+def listeners(guests):
+    if guests is None:
+        return "Shared"
+    if guests == 0:
+        return "Nobody has joined yet"
+    return "1 guest" if guests == 1 else f"{guests} guests"
 
 
 def guest_items(status):
@@ -141,7 +174,7 @@ def failure(text):
     return {"message": {"text": text, "style": "failure"}}
 
 
-COMMANDS = {"show": show, "start": start, "ask-invite": ask_invite, "join": join, "stop": stop}
+COMMANDS = {"show": show, "start": start, "ask-invite": ask_invite, "join": join, "stop": stop, "ask-server": ask_server, "save-server": save_server}
 
 if __name__ == "__main__":
     _, page_command, *action = sys.argv

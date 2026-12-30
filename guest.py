@@ -1,99 +1,20 @@
 """Plays on this Mac what the host plays. Runs in the background during a session."""
-import hashlib
-import hmac
-import json
-import socket
-import ssl
 import sys
 import threading
 import time
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 import session
+from connections import open_guest
 from player import PlayerError, SongNotFound
 from players import PLAYERS
-from song import Song
 
 SECONDS_BETWEEN_CHECKS = 0.5
-CONNECTION_TIMEOUT_SECONDS = 5
-# The host is silent while its music app doesn't answer.
-SILENCE_LIMIT_SECONDS = 35
-RECONNECT_LIMIT_SECONDS = 60
-MAXIMUM_LINE_BYTES = 10_000
 ALLOWED_DRIFT_SECONDS = 1
 SECONDS_BETWEEN_SEEKS = 4
 SECONDS_BETWEEN_LOADS = 10
 # Not worth loading a song again for what is left of it.
 SHORT_REST_SECONDS = 10
-
-
-class HostConnection:
-    """Keeps the last message of the host, and connects again if the connection breaks."""
-
-    def __init__(self, invite):
-        self._invite = invite
-        self._song = None
-        self._received_at = 0
-        self.end_reason = None
-        self.is_connected = False
-
-    def listen(self):
-        lost_at = time.monotonic()
-        was_connected = False
-        while not self.end_reason:
-            try:
-                with self._connect() as connection:
-                    self._read(connection)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
-                pass
-            if self.is_connected:
-                was_connected = True
-                lost_at = time.monotonic()
-            self.is_connected = False
-            limit = RECONNECT_LIMIT_SECONDS if was_connected else CONNECTION_TIMEOUT_SECONDS
-            if not self.end_reason and time.monotonic() - lost_at > limit:
-                self.end_reason = "The connection to the host was lost" if was_connected else (
-                    "The host can’t be reached. The Wi-Fi or security software may block it, or the session is over"
-                )
-            time.sleep(1)
-
-    def current_song(self):
-        """The host's song with its position by now."""
-        song, received_at = self._song, self._received_at
-        if not song or not self.is_connected:
-            return None
-        passed = time.monotonic() - received_at if song.playing else 0
-        return replace(song, position=song.position + passed)
-
-    def _connect(self):
-        # The host proves itself with the fingerprint in the invite instead of an authority.
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        plain = socket.create_connection((self._invite.address, self._invite.port), CONNECTION_TIMEOUT_SECONDS)
-        try:
-            connection = context.wrap_socket(plain)
-        except OSError:
-            plain.close()
-            raise
-        fingerprint = hashlib.sha256(connection.getpeercert(binary_form=True)).digest()
-        if not hmac.compare_digest(fingerprint, self._invite.fingerprint):
-            connection.close()
-            raise ValueError("Not the host from the invite")
-        connection.sendall(self._invite.token)
-        connection.settimeout(SILENCE_LIMIT_SECONDS)
-        return connection
-
-    def _read(self, connection):
-        with connection.makefile("rb") as lines:
-            while line := lines.readline(MAXIMUM_LINE_BYTES):
-                message = json.loads(line)
-                if message.get("ended"):
-                    self.end_reason = "The host ended the session"
-                    return
-                self._song = Song.from_host(message["song"]) if message["song"] else None
-                self._received_at = time.monotonic()
-                self.is_connected = True
 
 
 class Follower:
@@ -172,7 +93,7 @@ class Follower:
 
 
 def main(session_id, service):
-    host = HostConnection(session.Invite.decode(session.INVITE_FILE.read_text()))
+    host = open_guest(session.INVITE_FILE.read_text())
     threading.Thread(target=host.listen, daemon=True).start()
     follower = Follower(PLAYERS[service]())
     while session.is_active(session_id):
@@ -182,11 +103,13 @@ def main(session_id, service):
         except PlayerError as error:
             follower.problem = str(error)
         session.write_status(session_id, {
-            "role": "guest", "connected": host.is_connected, "song": asdict(song) if song else None, "drift": follower.drift, "problem": follower.problem,
+            "role": "guest", "connected": host.is_connected, "song": asdict(song) if song else None, "drift": follower.drift,
+            "problem": follower.problem or host.problem,
         })
         if host.end_reason:
             session.end(session_id, host.end_reason)
         time.sleep(SECONDS_BETWEEN_CHECKS)
+    host.close()
 
 
 if __name__ == "__main__":
