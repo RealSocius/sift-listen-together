@@ -17,10 +17,15 @@ INVITE_FILE = FOLDER / "invite"
 ERROR_LOG = FOLDER / "error.log"
 # Playing a song can keep the helper busy for a while.
 HELPER_TIMEOUT_SECONDS = 60
+# Raise it when guests of older versions can't follow anymore.
+PROTOCOL_VERSION = 2
+# The first version had no number in its invites.
+FIRST_INVITE_BYTES = 54
+NOT_AN_INVITE = "That isn’t an invite. Copy it again"
 
 
 class InvalidInvite(Exception):
-    pass
+    """With a text for the user."""
 
 
 @dataclass(frozen=True)
@@ -32,7 +37,7 @@ class Invite:
     token: bytes
 
     def encode(self):
-        content = ipaddress.IPv4Address(self.address).packed + self.port.to_bytes(2, "big") + self.fingerprint + self.token
+        content = bytes([PROTOCOL_VERSION]) + ipaddress.IPv4Address(self.address).packed + self.port.to_bytes(2, "big") + self.fingerprint + self.token
         return base64.urlsafe_b64encode(content).decode()
 
     @classmethod
@@ -40,16 +45,20 @@ class Invite:
         try:
             content = base64.b64decode(code.strip(), altchars=b"-_", validate=True)
         except ValueError as error:
-            raise InvalidInvite from error
-        if len(content) != 54:
-            raise InvalidInvite
-        address = ipaddress.IPv4Address(content[:4])
-        if not address.is_private:
-            raise InvalidInvite
-        return cls(str(address), int.from_bytes(content[4:6], "big"), content[6:38], content[38:])
+            raise InvalidInvite(NOT_AN_INVITE) from error
+        if len(content) < FIRST_INVITE_BYTES:
+            raise InvalidInvite(NOT_AN_INVITE)
+        if len(content) == FIRST_INVITE_BYTES or content[0] < PROTOCOL_VERSION:
+            raise InvalidInvite("The host has an older version of Listen Together and needs to update it")
+        if content[0] > PROTOCOL_VERSION:
+            raise InvalidInvite("The host has a newer version of Listen Together. Update yours")
+        address = ipaddress.IPv4Address(content[1:5])
+        if len(content) != FIRST_INVITE_BYTES + 1 or not address.is_private:
+            raise InvalidInvite(NOT_AN_INVITE)
+        return cls(str(address), int.from_bytes(content[5:7], "big"), content[7:39], content[39:])
 
 
-def start_helper(script, invite_code=""):
+def start_helper(script, service, invite_code=""):
     FOLDER.mkdir(mode=0o700, parents=True, exist_ok=True)
     session_id = uuid.uuid4().hex
     write_file(STATUS_FILE, json.dumps({"role": Path(script).stem}))
@@ -57,7 +66,7 @@ def start_helper(script, invite_code=""):
     write_file(ACTIVE_FILE, session_id)
     with open(ERROR_LOG, "w") as error_log:
         subprocess.Popen(
-            [sys.executable, "-B", script, session_id], cwd=Path(__file__).parent, start_new_session=True,
+            [sys.executable, "-B", script, session_id, service], cwd=Path(__file__).parent, start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=error_log,
         )
 

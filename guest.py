@@ -7,13 +7,16 @@ import ssl
 import sys
 import threading
 import time
+from dataclasses import asdict, replace
 
-import player
 import session
+from player import PlayerError, SongNotFound
+from players import PLAYERS
+from song import Song
 
 SECONDS_BETWEEN_CHECKS = 0.5
 CONNECTION_TIMEOUT_SECONDS = 5
-# The host is silent while it searches for a song.
+# The host is silent while its music app doesn't answer.
 SILENCE_LIMIT_SECONDS = 35
 RECONNECT_LIMIT_SECONDS = 60
 MAXIMUM_LINE_BYTES = 10_000
@@ -59,8 +62,8 @@ class HostConnection:
         song, received_at = self._song, self._received_at
         if not song or not self.is_connected:
             return None
-        passed = time.monotonic() - received_at if song["playing"] else 0
-        return {**song, "position": song["position"] + passed}
+        passed = time.monotonic() - received_at if song.playing else 0
+        return replace(song, position=song.position + passed)
 
     def _connect(self):
         # The host proves itself with the fingerprint in the invite instead of an authority.
@@ -88,95 +91,98 @@ class HostConnection:
                 if message.get("ended"):
                     self.end_reason = "The host ended the session"
                     return
-                self._song = checked_song(message["song"])
+                self._song = Song.from_host(message["song"]) if message["song"] else None
                 self._received_at = time.monotonic()
                 self.is_connected = True
 
 
-def checked_song(song):
-    if song is None:
-        return None
-    if song["id"] is not None and not player.SONG_ID.fullmatch(song["id"]):
-        raise ValueError("Not a song id")
-    return {
-        "id": song["id"],
-        "title": str(song["title"]),
-        "artist": str(song["artist"]),
-        "duration": float(song["duration"]),
-        "position": float(song["position"]),
-        "playing": song["playing"] is True,
-    }
-
-
 class Follower:
-    def __init__(self):
-        self._loaded_id = None
+    def __init__(self, player):
+        self._player = player
+        self._song = None
         self._loaded_title = None
-        self._loaded_at = float("-inf")
+        self._failed_song = None
+        self._tried_at = float("-inf")
         self._sought_at = float("-inf")
         self.drift = None
         self.problem = None
 
     def follow(self, song):
         self.drift = None
-        if not song or not song["id"]:
+        if not song:
             return
-        if song["id"] != self._loaded_id:
-            if song["playing"]:
-                self._load(song["id"])
+        if not self._song or not song.is_same_as(self._song):
+            if song.playing:
+                self._load(song)
             return
-        track = player.read_track()
-        if not track or not track.get("title"):
+        if not self._loaded_title:
             return
-        if track["title"] != self._loaded_title:
+        track = self._player.read_song()
+        if not track:
+            return
+        if track.title != self._loaded_title:
             self._return_to(song)
             return
         self._match(track, song)
 
-    def _load(self, song_id):
-        if time.monotonic() - self._loaded_at < SECONDS_BETWEEN_LOADS and self.problem:
+    def _load(self, song):
+        has_just_failed = self._failed_song and song.is_same_as(self._failed_song)
+        if has_just_failed and time.monotonic() - self._tried_at < SECONDS_BETWEEN_LOADS:
             return
-        self._loaded_at = time.monotonic()
+        self._tried_at = time.monotonic()
+        self._failed_song = song
         self.problem = None
-        player.play_song(song_id)
-        track = player.read_track()
-        self._loaded_id = song_id
-        self._loaded_title = track and track.get("title")
+        try:
+            self._player.load(song)
+        except SongNotFound:
+            self._skip(song)
+            return
+        track = self._player.read_song()
+        self._song = song
+        self._loaded_title = track.title if track else song.title
+        self._failed_song = None
+
+    def _skip(self, song):
+        self.problem = f"This song wasn’t found in {self._player.service}. You’ll hear the next one"
+        self._song = song
+        if self._loaded_title:
+            self._loaded_title = None
+            self._player.pause()
 
     def _return_to(self, song):
         """After the guest's player went on to another song by itself."""
-        has_time_left = song["duration"] - song["position"] > SHORT_REST_SECONDS
-        if has_time_left and time.monotonic() - self._loaded_at > SECONDS_BETWEEN_LOADS:
-            self._loaded_id = None
+        has_time_left = song.duration - song.position > SHORT_REST_SECONDS
+        if has_time_left and time.monotonic() - self._tried_at > SECONDS_BETWEEN_LOADS:
+            self._song = None
 
     def _match(self, track, song):
-        if track["playing"] != song["playing"]:
-            if song["playing"]:
-                player.play()
+        if track.playing != song.playing:
+            if song.playing:
+                self._player.play()
             else:
-                player.pause()
+                self._player.pause()
             return
-        if not song["playing"]:
+        if not song.playing:
             return
-        self.drift = (track.get("elapsedTimeNow") or 0) - song["position"]
+        self.drift = track.position - song.position
         is_settled = time.monotonic() - self._sought_at > SECONDS_BETWEEN_SEEKS
-        if abs(self.drift) > ALLOWED_DRIFT_SECONDS and is_settled and song["position"] < song["duration"] - 1:
-            player.seek(song["position"])
+        if abs(self.drift) > ALLOWED_DRIFT_SECONDS and is_settled and song.position < song.duration - 1:
+            self._player.seek(song.position)
             self._sought_at = time.monotonic()
 
 
-def main(session_id):
+def main(session_id, service):
     host = HostConnection(session.Invite.decode(session.INVITE_FILE.read_text()))
     threading.Thread(target=host.listen, daemon=True).start()
-    follower = Follower()
+    follower = Follower(PLAYERS[service]())
     while session.is_active(session_id):
         song = host.current_song()
         try:
             follower.follow(song)
-        except player.PlayerError as error:
+        except PlayerError as error:
             follower.problem = str(error)
         session.write_status(session_id, {
-            "role": "guest", "connected": host.is_connected, "song": song, "drift": follower.drift, "problem": follower.problem,
+            "role": "guest", "connected": host.is_connected, "song": asdict(song) if song else None, "drift": follower.drift, "problem": follower.problem,
         })
         if host.end_reason:
             session.end(session_id, host.end_reason)
@@ -184,4 +190,4 @@ def main(session_id):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

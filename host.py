@@ -10,10 +10,12 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 
-import player
 import session
+from player import PlayerError
+from players import PLAYERS
 
 PORT = 47800
 TOKEN_BYTES = 16
@@ -72,45 +74,6 @@ class Guests:
             return False
 
 
-class SharedSong:
-    """What is playing, with the id that guests need to play it too."""
-
-    def __init__(self):
-        self._key = None
-        self._id = None
-        self.problem = None
-
-    def read(self):
-        track = player.read_track()
-        if not track or not track.get("title") or not track.get("duration"):
-            return None
-        key = (track["title"], track.get("artist"))
-        if key != self._key:
-            self._find(track)
-            self._key = key
-            # The song went on during the search.
-            return self.read()
-        return {
-            "id": self._id,
-            "title": track["title"],
-            "artist": track.get("artist") or "",
-            "duration": track["duration"],
-            "position": track.get("elapsedTimeNow") or 0,
-            "playing": track["playing"],
-        }
-
-    def _find(self, track):
-        self.problem = None
-        self._id = None
-        try:
-            self._id = player.find_song_id(track)
-        except player.PlayerError as error:
-            self.problem = str(error)
-            return
-        if not self._id:
-            self.problem = "This song wasn’t found, so guests don’t hear it"
-
-
 def make_certificate():
     """Returns a TLS context and the fingerprint guests check. The key only stays in memory."""
     with tempfile.TemporaryDirectory() as folder:
@@ -134,15 +97,14 @@ def local_address():
         return probe.getsockname()[0]
 
 
-def share(session_id, guests, invite_code):
-    song = SharedSong()
+def share(session_id, player, guests, invite_code):
     last_guest_at = time.monotonic()
     while session.is_active(session_id):
         try:
-            current = song.read()
-            problem = song.problem
-        except player.PlayerError as error:
-            current, problem = None, str(error)
+            song, problem = player.read_song(), None
+        except PlayerError as error:
+            song, problem = None, str(error)
+        current = asdict(song) if song else None
         guest_count = guests.send({"song": current})
         session.write_status(session_id, {
             "role": "host", "invite": invite_code, "guests": guest_count, "song": current, "problem": problem,
@@ -155,7 +117,7 @@ def share(session_id, guests, invite_code):
     guests.send({"ended": True})
 
 
-def main(session_id):
+def main(session_id, service):
     context, fingerprint = make_certificate()
     token = secrets.token_bytes(TOKEN_BYTES)
     try:
@@ -166,8 +128,8 @@ def main(session_id):
         return
     guests = Guests(context, token)
     threading.Thread(target=guests.accept, args=(server,), daemon=True).start()
-    share(session_id, guests, session.Invite(address, PORT, fingerprint, token).encode())
+    share(session_id, PLAYERS[service](), guests, session.Invite(address, PORT, fingerprint, token).encode())
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

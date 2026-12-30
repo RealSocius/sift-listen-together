@@ -3,8 +3,9 @@ import json
 import sys
 import time
 
-import player
+import players
 import session
+from player import PlayerError
 
 START_TIMEOUT_SECONDS = 10
 
@@ -18,10 +19,8 @@ def show():
     return {"view": page(idle_items(status.get("ended")))}
 
 
-def start():
-    if problem := player.missing_requirement():
-        return failure(problem)
-    session.start_helper("host.py")
+def start(service):
+    session.start_helper("host.py", service)
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         status = session.read_status()
@@ -34,7 +33,7 @@ def start():
     return failure("The session didn’t start")
 
 
-def ask_invite():
+def ask_invite(service):
     return {"view": {
         "type": "form",
         "title": "Join a Session",
@@ -42,19 +41,17 @@ def ask_invite():
             "id": "invite", "type": "text", "title": "Invite",
             "help": "From the person who picks the music. Their songs replace your queue.",
         }],
-        "submit": {"title": "Join", "run": ["join"]},
+        "submit": {"title": "Join", "run": ["join", service]},
     }}
 
 
-def join():
-    if problem := player.missing_requirement():
-        return failure(problem)
+def join(service):
     code = json.load(sys.stdin)["values"].get("invite", "").strip()
     try:
         session.Invite.decode(code)
-    except session.InvalidInvite:
-        return failure("That isn’t an invite. Copy it again")
-    session.start_helper("guest.py", code)
+    except session.InvalidInvite as error:
+        return failure(str(error))
+    session.start_helper("guest.py", service, code)
     return {}
 
 
@@ -68,9 +65,18 @@ def page(items):
 
 
 def idle_items(ended):
+    try:
+        services = [player.service for player in players.possible_players()]
+    except PlayerError as error:
+        return [row("problem", "exclamationmark.triangle.fill", str(error))]
     items = [
-        row("start", "play.circle.fill", "Start a Session", "You pick the music", [{"title": "Start and Copy Invite", "run": ["start"]}]),
-        row("join", "person.badge.plus", "Join a Session", "With an invite", [{"title": "Join", "run": ["ask-invite"]}]),
+        row(f"start {service}", "play.circle.fill", "Start a Session", f"You pick the music in {service}",
+            [{"title": "Start and Copy Invite", "run": ["start", service]}])
+        for service in services
+    ] + [
+        row(f"join {service}", "person.badge.plus", "Join a Session", f"Listen in {service}",
+            [{"title": "Join", "run": ["ask-invite", service]}])
+        for service in services
     ]
     return items + ([row("ended", "info.circle", ended)] if ended else [])
 
@@ -138,4 +144,6 @@ def failure(text):
 COMMANDS = {"show": show, "start": start, "ask-invite": ask_invite, "join": join, "stop": stop}
 
 if __name__ == "__main__":
-    print(json.dumps(COMMANDS[sys.argv[-1]]()))
+    _, page_command, *action = sys.argv
+    command, *arguments = action or [page_command]
+    print(json.dumps(COMMANDS[command](*arguments)))
