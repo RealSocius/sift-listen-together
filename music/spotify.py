@@ -44,6 +44,9 @@ class Spotify(Player):
     def seek(self, position):
         self._ask("seek", str(position))
 
+    def play_next(self):
+        self._ask("next")
+
     def _play_matching(self, song, spotify_ids):
         """Other versions of a song have the same name, and only Spotify knows how long they are."""
         for spotify_id in spotify_ids:

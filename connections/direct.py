@@ -9,20 +9,21 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 
-from connections.connection import ConnectionFailed, GuestConnection, HostConnection
+from connections.connection import ConnectionFailed, GuestConnection, HostConnection, end_text
 from connections.invites import TOKEN_BYTES, DirectInvite
-from music.song import Song
+from connections.messages import SEARCHING, HostState, Report
 
 PORT = 47800
 MAXIMUM_GUESTS = 10
 CONNECTION_TIMEOUT_SECONDS = 5
 # The host is silent while its music app doesn't answer.
 SILENCE_LIMIT_SECONDS = 35
-RECONNECT_LIMIT_SECONDS = 60
+RETURN_LIMIT_SECONDS = 15 * 60
 MAXIMUM_LINE_BYTES = 10_000
+MAXIMUM_RECEIVED_BYTES = 100_000
 
 
 class DirectHost(HostConnection):
@@ -38,10 +39,13 @@ class DirectHost(HostConnection):
         self._guests = Guests(context, token)
         threading.Thread(target=self._guests.accept, args=(server,), daemon=True).start()
 
-    def publish(self, song):
-        return self._guests.send({"song": asdict(song) if song else None})
+    def publish(self, state):
+        self._guests.send(state.to_message())
 
-    def close(self):
+    def reports(self):
+        return self._guests.reports()
+
+    def close(self, is_invite_replaced):
         self._guests.send({"ended": True})
 
 
@@ -49,7 +53,7 @@ class Guests:
     def __init__(self, context, token):
         self._context = context
         self._token = token
-        self._connections = []
+        self._guests = []
         self._lock = threading.Lock()
 
     def accept(self, server):
@@ -61,14 +65,16 @@ class Guests:
             threading.Thread(target=self._welcome, args=(connection,), daemon=True).start()
 
     def send(self, message):
-        """Returns how many guests are still there."""
         line = json.dumps(message).encode() + b"\n"
         with self._lock:
-            connections = list(self._connections)
-        gone = [connection for connection in connections if not self._deliver(connection, line)]
+            guests = list(self._guests)
+        gone = [guest for guest in guests if not guest.exchange(line)]
         with self._lock:
-            self._connections = [connection for connection in self._connections if connection not in gone]
-            return len(self._connections)
+            self._guests = [guest for guest in self._guests if guest not in gone]
+
+    def reports(self):
+        with self._lock:
+            return [guest.report for guest in self._guests]
 
     def _welcome(self, connection):
         connection.settimeout(CONNECTION_TIMEOUT_SECONDS)
@@ -79,53 +85,83 @@ class Guests:
             connection.close()
             return
         with self._lock:
-            if hmac.compare_digest(token, self._token) and len(self._connections) < MAXIMUM_GUESTS:
-                self._connections.append(encrypted)
+            if hmac.compare_digest(token, self._token) and len(self._guests) < MAXIMUM_GUESTS:
+                self._guests.append(ConnectedGuest(encrypted))
                 return
         encrypted.close()
 
-    @staticmethod
-    def _deliver(connection, line):
+
+class ConnectedGuest:
+    def __init__(self, connection):
+        self._connection = connection
+        self._received = b""
+        self.report = Report("Guest", "", SEARCHING, 0)
+
+    def exchange(self, line):
+        """Sends the line and takes what the guest has sent. Returns whether the guest is still there."""
         try:
-            connection.sendall(line)
+            self._connection.settimeout(CONNECTION_TIMEOUT_SECONDS)
+            self._connection.sendall(line)
+            self._receive()
             return True
-        except OSError:
-            connection.close()
+        except (OSError, ValueError, KeyError, TypeError):
+            self._connection.close()
             return False
+
+    def _receive(self):
+        self._connection.settimeout(0)
+        while True:
+            try:
+                content = self._connection.recv(MAXIMUM_LINE_BYTES)
+            except (ssl.SSLWantReadError, BlockingIOError):
+                break
+            if not content:
+                raise ConnectionError("The guest has left")
+            self._received += content
+            if len(self._received) > MAXIMUM_RECEIVED_BYTES:
+                raise ValueError("Too much at once")
+        *lines, self._received = self._received.split(b"\n")
+        if lines:
+            self.report = Report.from_message(json.loads(lines[-1]))
 
 
 class DirectGuest(GuestConnection):
     def __init__(self, invite):
         self._invite = invite
-        self._song = None
-        self._received_at = 0
+        self._state_and_time = (None, 0)
+        self._newest_report = None
 
-    def listen(self):
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def current_state(self):
+        state, received_at = self._state_and_time
+        if not state or not self.is_connected:
+            return None
+        if not state.song or not state.song.playing:
+            return state
+        return replace(state, song=replace(state.song, position=state.song.position + time.monotonic() - received_at))
+
+    def report(self, report):
+        self._newest_report = report
+
+    def _run(self):
         lost_at = time.monotonic()
-        was_connected = False
         while not self.end_reason:
             try:
                 with self._connect() as connection:
-                    self._read(connection)
+                    self._exchange(connection)
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass
             if self.is_connected:
-                was_connected = True
                 lost_at = time.monotonic()
             self.is_connected = False
-            limit = RECONNECT_LIMIT_SECONDS if was_connected else CONNECTION_TIMEOUT_SECONDS
+            limit = RETURN_LIMIT_SECONDS if self.was_connected else CONNECTION_TIMEOUT_SECONDS
             if not self.end_reason and time.monotonic() - lost_at > limit:
-                self.end_reason = "The connection to the host was lost" if was_connected else (
+                self.end_reason = "The host didn’t come back" if self.was_connected else (
                     "The host can’t be reached. The Wi-Fi or security software may block it, or the session is over"
                 )
             time.sleep(1)
-
-    def current_song(self):
-        song, received_at = self._song, self._received_at
-        if not song or not self.is_connected:
-            return None
-        passed = time.monotonic() - received_at if song.playing else 0
-        return replace(song, position=song.position + passed)
 
     def _connect(self):
         # The host proves itself with the fingerprint in the invite instead of an authority.
@@ -146,16 +182,17 @@ class DirectGuest(GuestConnection):
         connection.settimeout(SILENCE_LIMIT_SECONDS)
         return connection
 
-    def _read(self, connection):
+    def _exchange(self, connection):
         with connection.makefile("rb") as lines:
             while line := lines.readline(MAXIMUM_LINE_BYTES):
                 message = json.loads(line)
                 if message.get("ended"):
-                    self.end_reason = "The host ended the session"
+                    self.end_reason = end_text(is_invite_replaced=False)
                     return
-                self._song = Song.from_host(message["song"]) if message["song"] else None
-                self._received_at = time.monotonic()
-                self.is_connected = True
+                self._state_and_time = (HostState.from_message(message), time.monotonic())
+                self.is_connected = self.was_connected = True
+                if self._newest_report:
+                    connection.sendall(json.dumps(self._newest_report.to_message()).encode() + b"\n")
 
 
 def _make_certificate():

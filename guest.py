@@ -1,11 +1,13 @@
 """Plays on this Mac what the host plays. Runs in the background during a session."""
 import sys
-import threading
 import time
 from dataclasses import asdict
 
 import session
+import settings
 from connections import open_guest
+from connections.messages import NOT_FOUND, PLAYING, PROBLEM, SEARCHING, Report
+from identity import own_identity
 from music.player import PlayerError, SongNotFound
 from music.players import PLAYERS
 
@@ -25,8 +27,16 @@ class Follower:
         self._failed_song = None
         self._tried_at = float("-inf")
         self._sought_at = float("-inf")
+        self._corrections = 0
         self.drift = None
         self.problem = None
+
+    def state(self, song):
+        """How it goes with this song of the host."""
+        if self._song and song.is_same_as(self._song):
+            return PLAYING if self._loaded_title else NOT_FOUND
+        has_failed = self._failed_song and song.is_same_as(self._failed_song)
+        return PROBLEM if has_failed else SEARCHING
 
     def follow(self, song):
         self.drift = None
@@ -61,6 +71,7 @@ class Follower:
         track = self._player.read_song()
         self._song = song
         self._loaded_title = track.title if track else song.title
+        self._corrections = 0
         self._failed_song = None
 
     def _skip(self, song):
@@ -85,29 +96,41 @@ class Follower:
             return
         if not song.playing:
             return
-        self.drift = track.position - song.position
-        is_settled = time.monotonic() - self._sought_at > SECONDS_BETWEEN_SEEKS
-        if abs(self.drift) > ALLOWED_DRIFT_SECONDS and is_settled and song.position < song.duration - 1:
+        drift = track.position - song.position
+        if abs(drift) <= ALLOWED_DRIFT_SECONDS or song.position >= song.duration - 1:
+            self.drift = drift
+            self._corrections = 0
+            return
+        # Before the first correction takes effect, the distance is out of date in a moment.
+        self.drift = drift if self._corrections > 1 else None
+        if time.monotonic() - self._sought_at > SECONDS_BETWEEN_SEEKS:
             self._player.seek(song.position)
             self._sought_at = time.monotonic()
+            self._corrections += 1
 
 
-def main(session_id, service):
-    host = open_guest(session.INVITE_FILE.read_text())
-    threading.Thread(target=host.listen, daemon=True).start()
+def main(session_id, service, wait_seconds):
+    host = open_guest(session.INVITE_FILE.read_text(), int(wait_seconds), own_identity())
+    host.start()
     follower = Follower(PLAYERS[service]())
+    name = settings.read()["name"]
     while session.is_active(session_id):
-        song = host.current_song()
+        state = host.current_state()
+        song = state.song if state else None
         try:
             follower.follow(song)
         except PlayerError as error:
             follower.problem = str(error)
+        if state:
+            follower_state = follower.state(song) if song else SEARCHING
+            host.report(Report(name, service, follower_state, state.song_number, follower.drift))
         session.write_status(session_id, {
-            "role": "guest", "connected": host.is_connected, "song": asdict(song) if song else None, "drift": follower.drift,
-            "problem": follower.problem or host.problem,
+            "role": "guest", "service": service, "connected": host.is_connected, "was_connected": host.was_connected,
+            "song": asdict(song) if song else None, "drift": follower.drift,
+            "problem": follower.problem or host.problem, "notice": state.notice if state else None,
         })
         if host.end_reason:
-            session.end(session_id, host.end_reason)
+            session.end(session_id, "guest", host.end_reason)
         time.sleep(SECONDS_BETWEEN_CHECKS)
     host.close()
 

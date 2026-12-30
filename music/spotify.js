@@ -4,12 +4,12 @@ ObjC.import("Foundation")
 const appIdentifier = "com.spotify.client"
 const secondsBetweenChecks = 0.1
 const startChecks = 100
-const loadChecks = 50
+const secondsToLoad = 5
 const notAllowed = -1743
 
 const spotify = () => Application(appIdentifier)
 
-const commands = { read, load, play, pause, seek }
+const commands = { read, load, play, pause, seek, next }
 
 function run([command, option]) {
   try {
@@ -54,7 +54,8 @@ function load(uri) {
 
   spotify().playTrack(uri)
 
-  for (let check = 0; check < loadChecks; check++) {
+  const deadline = Date.now() + secondsToLoad * 1000
+  while (Date.now() < deadline) {
     const now = read()
     // Spotify may play the same song under another id.
     if (now?.playing && (now.uri === uri || now.uri !== before?.uri)) return now
@@ -88,6 +89,10 @@ function play() {
 
 function pause() {
   if (spotify().running()) spotify().pause()
+}
+
+function next() {
+  if (spotify().running()) spotify().nextTrack()
 }
 
 function seek(position) {

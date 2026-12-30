@@ -56,6 +56,9 @@ class YouTubeMusic(Player):
     def seek(self, position):
         self._control("seek", str(position))
 
+    def play_next(self):
+        self._control("next-track")
+
     def _control(self, *command):
         # macOS sends controls to whichever app played last, so never to another one.
         last_played = json.loads(run([MEDIA_CONTROL, "get", "--no-artwork"]))

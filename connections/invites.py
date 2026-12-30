@@ -2,10 +2,13 @@
 import base64
 import ipaddress
 import re
+import secrets
 from dataclasses import dataclass
 
-# Raise it when guests of older versions can't follow anymore.
-PROTOCOL_VERSION = 3
+from connections.keys import PUBLIC_KEY_BYTES, is_public_key
+
+# Only for changes that older versions can't live with. New fields in messages and invites are none.
+PROTOCOL_VERSION = 4
 # The first version had no number in its invites.
 FIRST_INVITE_BYTES = 54
 DIRECT, SERVER = 0, 1
@@ -37,33 +40,51 @@ class DirectInvite:
     @classmethod
     def from_content(cls, content):
         address = ipaddress.IPv4Address(content[:4])
-        if len(content) != 6 + FINGERPRINT_BYTES + TOKEN_BYTES or not address.is_private:
-            raise InvalidInvite(NOT_AN_INVITE)
         token_start = 6 + FINGERPRINT_BYTES
-        return cls(str(address), int.from_bytes(content[4:6], "big"), content[6:token_start], content[token_start:])
+        token_end = token_start + TOKEN_BYTES
+        if len(content) < token_end or not address.is_private:
+            raise InvalidInvite(NOT_AN_INVITE)
+        port = int.from_bytes(content[4:6], "big")
+        return cls(str(address), port, content[6:token_start], content[token_start:token_end])
 
 
 @dataclass(frozen=True)
 class ServerInvite:
     server_address: str
-    # Only in the invite, so that the server can neither read nor forge messages.
+    # Only in the invite, so that the server can't read messages.
     key: bytes
     topic_id: bytes
+    # Only the host can sign for it, so that nobody else can control the guests.
+    public_key: bytes
 
     @property
     def topic(self):
         return f"listen-{self.topic_id.hex()}"
 
+    @property
+    def topic_url(self):
+        return f"{self.server_address}/{self.topic}"
+
     def encode(self):
-        return _encode(SERVER, self.key + self.topic_id + self.server_address.encode("ascii"))
+        address = self.server_address.encode("ascii")
+        return _encode(SERVER, self.key + self.topic_id + self.public_key + bytes([len(address)]) + address)
+
+    @classmethod
+    def create(cls, server_address, public_key):
+        return cls(server_address, secrets.token_bytes(KEY_BYTES), secrets.token_bytes(TOPIC_BYTES), public_key)
 
     @classmethod
     def from_content(cls, content):
-        address_start = KEY_BYTES + TOPIC_BYTES
-        address = content[address_start:].decode("ascii", "replace")
-        if not is_server_address(address):
+        topic_end = KEY_BYTES + TOPIC_BYTES
+        address_start = topic_end + PUBLIC_KEY_BYTES
+        if len(content) <= address_start:
             raise InvalidInvite(NOT_AN_INVITE)
-        return cls(address, content[:KEY_BYTES], content[KEY_BYTES:address_start])
+        address_length, rest = content[address_start], content[address_start + 1:]
+        address = rest[:address_length].decode("ascii", "replace")
+        public_key = content[topic_end:address_start]
+        if not is_server_address(address) or not is_public_key(public_key):
+            raise InvalidInvite(NOT_AN_INVITE)
+        return cls(address, content[:KEY_BYTES], content[KEY_BYTES:topic_end], public_key)
 
 
 def is_server_address(address):

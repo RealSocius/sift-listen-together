@@ -16,15 +16,14 @@ ERROR_LOG = FOLDER / "error.log"
 HELPER_TIMEOUT_SECONDS = 60
 
 
-def start_helper(script, service, invite_code=""):
-    FOLDER.mkdir(mode=0o700, parents=True, exist_ok=True)
+def start_helper(script, service, invite_code="", options=()):
     session_id = uuid.uuid4().hex
-    write_file(STATUS_FILE, json.dumps({"role": Path(script).stem}))
+    write_file(STATUS_FILE, json.dumps({"role": Path(script).stem, "service": service}))
     write_file(INVITE_FILE, invite_code)
     write_file(ACTIVE_FILE, session_id)
     with open(ERROR_LOG, "w") as error_log:
         subprocess.Popen(
-            [sys.executable, "-B", script, session_id, service], cwd=Path(__file__).parent, start_new_session=True,
+            [sys.executable, "-B", script, session_id, service, *options], cwd=Path(__file__).parent, start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=error_log,
         )
 
@@ -48,7 +47,7 @@ def read_status():
     except FileNotFoundError:
         return {}
     if not ACTIVE_FILE.exists():
-        return {"ended": status.get("ended")}
+        return {"ended": status.get("ended"), "last_role": status.get("last_role")}
     if age > HELPER_TIMEOUT_SECONDS:
         return {"ended": "The session stopped unexpectedly"}
     return status
@@ -59,13 +58,14 @@ def write_status(session_id, status):
         write_file(STATUS_FILE, json.dumps(status))
 
 
-def end(session_id, reason):
+def end(session_id, role, reason):
     if is_active(session_id):
-        write_file(STATUS_FILE, json.dumps({"ended": reason}))
+        write_file(STATUS_FILE, json.dumps({"ended": reason, "last_role": role}))
         stop()
 
 
 def write_file(path, content):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{os.getpid()}")
     with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
         file.write(content)

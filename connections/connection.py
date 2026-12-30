@@ -11,26 +11,40 @@ class HostConnection(ABC):
     problem = None
 
     @abstractmethod
-    def publish(self, song):
-        """Returns how many guests there are, or None if nobody can know."""
+    def publish(self, state):
+        pass
 
     @abstractmethod
-    def close(self):
+    def reports(self):
+        """Returns one for each guest who is there."""
+
+    @abstractmethod
+    def close(self, is_invite_replaced):
         """Tells the guests that the session is over."""
 
 
 class GuestConnection(ABC):
     is_connected = False
+    # Whether there was a connection before.
+    was_connected = False
     end_reason = None
     problem = None
 
     @abstractmethod
-    def listen(self):
-        """Runs until the session ends, and connects again if the connection breaks."""
+    def start(self):
+        """Keeps connecting again in the background until the session ends."""
 
     @abstractmethod
-    def current_song(self):
-        """The host's song with its position by now."""
+    def current_state(self):
+        """What the host plays, with the position by now, or None without a connection."""
+
+    @abstractmethod
+    def report(self, report):
+        """Takes the newest report and sends it when there is a reason to."""
 
     def close(self):
         pass
+
+
+def end_text(is_invite_replaced):
+    return "The host made a new invite. Ask for it to join again" if is_invite_replaced else "The host ended the session"

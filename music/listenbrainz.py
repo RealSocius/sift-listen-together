@@ -6,18 +6,22 @@ from music.player import PlayerError, run
 from music.song import SPOTIFY_ID
 
 SEARCH_URL = "https://labs.api.listenbrainz.org/spotify-id-from-metadata/json"
+TIMEOUT_SECONDS = 20
 FEATURED_ARTIST = re.compile(r"[(\[](?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+)", re.IGNORECASE)
 ARTIST_SEPARATOR = re.compile(r",\s+|\s+&\s+|\s+(?:feat|ft)\.?\s+", re.IGNORECASE)
 
 
 def find_spotify_ids(song):
     """Returns the most likely ones first, possibly of other versions."""
-    # Not as an argument, which other programs on this Mac could read.
-    answer = run(
-        ["/usr/bin/curl", "-q", "-fsS", "--proto", "=https", "--max-time", "10", "--max-filesize", "1000000",
-         "-H", "Content-Type: application/json", "--data-binary", "@-", SEARCH_URL],
-        json.dumps(_queries(song)),
-    )
+    try:
+        # Not as an argument, which other programs on this Mac could read.
+        answer = run(
+            ["/usr/bin/curl", "-q", "-fsS", "--proto", "=https", "--max-time", str(TIMEOUT_SECONDS), "--max-filesize", "1000000",
+             "-H", "Content-Type: application/json", "--data-binary", "@-", SEARCH_URL],
+            json.dumps(_queries(song)),
+        )
+    except PlayerError as error:
+        raise PlayerError("ListenBrainz, which finds songs for Spotify, doesn’t answer. Trying again") from error
     try:
         found = [spotify_id for match in json.loads(answer) for spotify_id in match["spotify_track_ids"]]
         return [spotify_id for spotify_id in dict.fromkeys(found) if SPOTIFY_ID.fullmatch(spotify_id)]

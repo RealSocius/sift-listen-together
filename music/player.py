@@ -39,6 +39,10 @@ class Player(ABC):
     def seek(self, position):
         pass
 
+    @abstractmethod
+    def play_next(self):
+        pass
+
 
 def run(command, standard_input=""):
     try:
