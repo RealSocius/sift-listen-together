@@ -90,8 +90,8 @@ class TopicStream:
                 self._open(event["time"])
             elif event["event"] == "message":
                 self._receive(event["message"], is_kept=event["time"] <= self._opened_server_time)
-        except (ValueError, KeyError, TypeError):
-            # Anybody who knows the topic can write to it, so this is most likely from a stranger.
+        except Exception:
+            # Anybody who knows the topic can write anything to it, and that must not end the session.
             return
 
     def _open(self, server_time):

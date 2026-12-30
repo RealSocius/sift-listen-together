@@ -104,7 +104,8 @@ class ConnectedGuest:
             self._connection.sendall(line)
             self._receive()
             return True
-        except (OSError, ValueError, KeyError, TypeError):
+        except Exception:
+            # A guest can send anything, and that must not end the session for the others.
             self._connection.close()
             return False
 
@@ -151,7 +152,8 @@ class DirectGuest(GuestConnection):
             try:
                 with self._connect() as connection:
                     self._exchange(connection)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            except Exception:
+                # Also after an answer that makes no sense, it tries again.
                 pass
             if self.is_connected:
                 lost_at = time.monotonic()
