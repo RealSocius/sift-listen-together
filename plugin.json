@@ -1,0 +1,6 @@
+{
+  "name": "Listen Together",
+  "commands": [
+    { "id": "session", "name": "Listen Together", "symbol": "person.2.wave.2.fill", "run": ["/usr/bin/python3", "-B", "main.py", "show"] }
+  ]
+}
